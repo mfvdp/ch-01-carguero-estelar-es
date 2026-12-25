@@ -19,6 +19,14 @@ const PARTIDA_MAX_CONTADOR = 9999999
 const PARTIDA_MAX_PUNTOS = 999999999
 const PARTIDA_MAX_SECUENCIA = 2000000000
 const PARTIDA_MAX_SEMILLA = 32748
+// La consola detiene el juego cuando hay que ordenar demasiado a menudo la memoria de las partidas (más de una vez cada
+// diez segundos, más o menos). Por eso se escriben como mucho tres partidas automáticas seguidas y después una cada
+// ESPACIO_GUARDADO_MS. La más nueva espera mientras tanto en partidaEnEspera.
+const ESPACIO_GUARDADO_MS = 4000
+let proximoGuardadoEn = 0 - 2 * ESPACIO_GUARDADO_MS
+let partidaEnEspera: number[] = null
+// ¿Hay una partida válida guardada a mano? -1 = todavía no se ha mirado.
+let estadoPartidaManual = -1
 
 function sumaPartidaHasta(valores: number[], largo: number): number {
     let resultado = 19
@@ -135,8 +143,19 @@ function anadirListasPartida(valores: number[]): void {
     for (let i = 0; i < CANTIDAD_MERCANCIAS; i++) valores.push(existenciasMercado[i])
 }
 
+// Límites de la partida guardada, para que también se pueda cargar una partida muy larga.
+function limitarNumerosPartida(): void {
+    diaJuego = Math.min(PARTIDA_MAX_CONTADOR, diaJuego)
+    creditos = Math.min(PARTIDA_MAX_CONTADOR, creditos)
+    gananciaComercio = Math.min(PARTIDA_MAX_PUNTOS, gananciaComercio)
+    victoriasTotal = Math.min(PARTIDA_MAX_CONTADOR, victoriasTotal)
+    misionesCumplidas = Math.min(PARTIDA_MAX_CONTADOR, misionesCumplidas)
+    misionesFalladas = Math.min(PARTIDA_MAX_CONTADOR, misionesFalladas)
+}
+
 function empaquetarPartida(): number[] {
     asegurarEstadoV3()
+    limitarNumerosPartida()
     let valores: number[] = []
     valores.push(PARTIDA_MARCA)
     valores.push(PARTIDA_VERSION)
@@ -354,20 +373,41 @@ function ultimaPartidaValida(a: number[], b: number[]): number[] {
 }
 
 function escribirPartida(): void {
-    secuenciaPartida++
-    let valores = empaquetarPartida()
-    if (secuenciaPartida % 2 == 0) settings.writeNumberArray(PARTIDA_CLAVE_A, valores)
-    else settings.writeNumberArray(PARTIDA_CLAVE_B, valores)
+    // Una partida más nueva sustituye a la que espera y conserva su número. Así las dos ranuras se siguen turnando.
+    if (!partidaEnEspera) secuenciaPartida++
+    partidaEnEspera = empaquetarPartida()
     tienePartida = true
+    actualizarGuardado()
 }
 
+// Se llama en cada paso del juego: escribe la partida en espera en cuanto se permite la siguiente.
+function actualizarGuardado(): void {
+    if (partidaEnEspera && control.millis() >= proximoGuardadoEn) escribirPartidaEnEspera()
+}
+
+function escribirPartidaEnEspera(): void {
+    if (!partidaEnEspera) return
+    settings.writeNumberArray(partidaEnEspera[2] % 2 == 0 ? PARTIDA_CLAVE_A : PARTIDA_CLAVE_B, partidaEnEspera)
+    partidaEnEspera = null
+    anotarHoraGuardado()
+}
+
+function anotarHoraGuardado(): void {
+    proximoGuardadoEn = Math.max(proximoGuardadoEn, control.millis() - 2 * ESPACIO_GUARDADO_MS) + ESPACIO_GUARDADO_MS
+}
+
+// Los menús preguntan en cada imagen. Por eso se recuerda la respuesta y la partida se lee solo una vez.
 function existePartidaManual(): boolean {
-    return esPartidaValida(ranuraPartida(PARTIDA_CLAVE_MANUAL))
+    if (estadoPartidaManual < 0) estadoPartidaManual = esPartidaValida(ranuraPartida(PARTIDA_CLAVE_MANUAL)) ? 1 : 0
+    return estadoPartidaManual == 1
 }
 
 function escribirPartidaManual(): void {
+    escribirPartidaEnEspera()
     secuenciaPartida++
     settings.writeNumberArray(PARTIDA_CLAVE_MANUAL, empaquetarPartida())
+    anotarHoraGuardado()
+    estadoPartidaManual = -1
     tienePartida = true
 }
 
@@ -383,6 +423,7 @@ function cargarPartidaManual(): boolean {
 }
 
 function borrarPartidaManual(): void {
+    estadoPartidaManual = 0
     if (settings.exists(PARTIDA_CLAVE_MANUAL)) settings.remove(PARTIDA_CLAVE_MANUAL)
 }
 
@@ -554,13 +595,26 @@ function desempaquetarPartida(valores: number[]): void {
     vaciarRutaPrevista()
 }
 
+// Valores de una nave vacía, para las páginas de estado antes de la primera partida.
+function vaciarDatosNave(): void {
+    carga = rellenarListaNumero(CANTIDAD_MERCANCIAS, 0)
+    costeCarga = rellenarListaNumero(CANTIDAD_MERCANCIAS, 0)
+    mejoras = rellenarListaNumero(CANTIDAD_MEJORAS, 0)
+    existenciasMercado = rellenarListaNumero(CANTIDAD_MERCANCIAS, 0)
+    asegurarEstadoV3()
+    combustible = combustibleMax()
+    casco = cascoMax()
+}
+
 function cargarJuego(): boolean {
+    escribirPartidaEnEspera()
     let elegido =
         ultimaPartidaValida(
         ranuraPartida(PARTIDA_CLAVE_A), ranuraPartida(PARTIDA_CLAVE_B))
     if (!elegido) {
         tienePartida = false
         partidaEstabaDanada = settings.exists(PARTIDA_CLAVE_A) || settings.exists(PARTIDA_CLAVE_B)
+        vaciarDatosNave()
         return false
     }
     let migracion = elegido[1] != PARTIDA_VERSION
@@ -572,6 +626,7 @@ function cargarJuego(): boolean {
 }
 
 function borrarPartida(): void {
+    partidaEnEspera = null
     if (settings.exists(PARTIDA_CLAVE_A)) settings.remove(PARTIDA_CLAVE_A)
     if (settings.exists(PARTIDA_CLAVE_B)) settings.remove(PARTIDA_CLAVE_B)
     borrarPartidaManual()

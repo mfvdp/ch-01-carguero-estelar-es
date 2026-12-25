@@ -50,6 +50,7 @@ game.onUpdate(function () {
     actualizarAmbiente()
     actualizarRepeticionMenu()
     actualizarDiagnosticoPantalla()
+    actualizarGuardado()
 })
 
 controller.up.onEvent(ControllerButtonEvent.Pressed, function () {

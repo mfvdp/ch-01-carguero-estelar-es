@@ -1228,7 +1228,7 @@ function dibujarPaginaOpciones(): void {
         if (numero >= 8) break
         let y = 17 + fila * 12
         if (numero == cursorEstado) dibujarEleccion(y, 10)
-        let activado = numero != 7 || existePartidaManual()
+        let activado = numero == 6 ? tienePartida : numero != 7 || existePartidaManual()
         imprimirTextoJuego(textoCortoPantalla(textoOpcion(numero), 25), 6, y, activado ? COLOR_TEXTO : COLOR_TENUE)
     }
     imprimirTextoJuego(Textos.t(411), 6, 99, COLOR_TENUE)
@@ -1330,7 +1330,8 @@ function ajustarCantidadComercio(diferencia: number): void {
     let compraUnidad = mercadoNegro ? precioCompraMercadoNegro(posicionMenu) : precioCompra(posicionMenu)
     let disponible = mercadoNegro ? 6 : existenciasMercado[posicionMenu]
     let compraMax = Math.min(disponible, capacidadCarga() - unidadesCarga())
-    compraMax = Math.min(compraMax, Math.idiv(creditos, compraUnidad))
+    // Nunca menos de 0: con la bodega dañada, la nave puede ir más llena de lo permitido; aun así se puede vender.
+    compraMax = Math.max(0, Math.min(compraMax, Math.idiv(creditos, compraUnidad)))
     let ventaMin = 0 - carga[posicionMenu]
     cantidadTrato = Math.clamp(ventaMin, compraMax, cantidadTrato + diferencia)
 }
@@ -1807,6 +1808,7 @@ function gestionarA(): void {
             else if (cursorEstado == 3) cambiarModoIntro(1)
             else if (cursorEstado == 4) cambiarEscalonSonido(1)
             else if (cursorEstado == 5) cambiarDensidadEfecto(1)
+            else if (cursorEstado == 6 && !tienePartida) tocarSonidoError()
             else if (cursorEstado == 6) {
                 escribirPartidaManual()
                 mostrarAviso(Textos.t(470), NOMBRES_MUNDO[mundoActual] + Textos.t(471) + diaJuego,

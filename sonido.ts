@@ -28,25 +28,78 @@ let escenaAmbiente = -1
 let faseAmbiente = -1
 let mundoAmbiente = -1
 let sonidoAmbienteSiguienteMs = 0
-let generacionSonido = 0
 let escalonSonido = ESCALON_SONIDO_INICIAL
 let densidadEfecto = DENSIDAD_EFECTO_INICIAL
-let patronesJuegoActivo = 0
 let sonidoConfirmacionSiguienteMs = 0
 let sonidoRupturaEscudoSiguienteMs = 0
 let sonidoAlarmaSiguienteMs = 0
 
-// Detiene todos los sonidos del mezclador: la llamada nativa de music.stopAllSounds(). El juego nunca arranca objetos
-// Melody, canciones ni reproducciones en bucle, así que el resto de stopAllSounds no tenía nada que detener; el tema
-// del intro se detiene mediante generacionTemaIntro.
+// Sonidos que ha recibido el mezclador y que quizá sigan sonando, con la hora (control.millis()) en que termina cada
+// uno; y las horas de fin de los patrones activos.
+const sonidosActivos: Buffer[] = []
+const finesSonidosActivos: number[] = []
+const finesPatrones: number[] = []
+let ultimaLimpiezaFreno = 0
+
+// Detiene todo el mezclador. Solo puede hacerlo el freno de emergencia de enviarSonidoAlMezclador (y silenciarSonidos
+// en el simulador): justo después, el mezclador no tiene nada que tocar y da un bloque vacío a la salida de sonido.
+// Esta puede quedarse parada hasta el próximo reinicio, cada sonido nuevo se queda en la memoria y, cuando se llena, el
+// juego se bloquea.
 //% shim=music::stopPlaying
 function detenerMezclador(): void { }
 
+// Informe de memoria de la consola: número de limpiezas (byte 0), tamaño (byte 8) y bytes libres (byte 12). En el
+// simulador no hay informe (null).
+//% shim=pxt::getGCStats
+function informeMemoria(): Buffer { return null }
+
+// Da un sonido al mezclador; empieza después de «espera» milisegundos. El mezclador lee el sonido mientras suena y
+// silenciarSonidos() escribe en él; por eso cada sonido necesita su propio búfer nuevo. Freno de emergencia: si queda
+// libre menos de 1/8 de la memoria, se tiran todos los sonidos viejos (como mucho una vez por limpieza de la memoria).
+function enviarSonidoAlMezclador(espera: number, sonido: Buffer): void {
+    let ahora = control.millis()
+    for (let i = sonidosActivos.length - 1; i >= 0; i--) {
+        if (finesSonidosActivos[i] <= ahora) {
+            sonidosActivos.removeAt(i)
+            finesSonidosActivos.removeAt(i)
+        }
+    }
+    let informe = informeMemoria()
+    if (informe && informe.getNumber(NumberFormat.UInt32LE, 12) * 8 <
+        informe.getNumber(NumberFormat.UInt32LE, 8)) {
+        let limpieza = informe.getNumber(NumberFormat.UInt32LE, 0)
+        if (limpieza != ultimaLimpiezaFreno) {
+            ultimaLimpiezaFreno = limpieza
+            detenerMezclador()
+        }
+    }
+    let fin = ahora + Math.max(0, espera) + 50
+    for (let posicion = 0; posicion < sonido.length; posicion += 12)
+        fin += sonido.getNumber(NumberFormat.UInt16LE, posicion + 4)
+    sonidosActivos.push(sonido)
+    finesSonidosActivos.push(fin)
+    music.playInstructions(espera, sonido)
+}
+
+// Silencia todos los sonidos activos y en espera sin detener el mezclador: la onda 0 es silencio y, con una duración
+// de 1 ms, los demás pasos terminan enseguida. El simulador toca una copia del sonido; allí (sin informe de memoria) se
+// detiene el mezclador.
+function silenciarSonidos(): void {
+    if (!informeMemoria()) detenerMezclador()
+    while (sonidosActivos.length > 0) {
+        let sonido = sonidosActivos.pop()
+        finesSonidosActivos.pop()
+        for (let posicion = 0; posicion < sonido.length; posicion += 12) {
+            sonido.setNumber(NumberFormat.UInt8LE, posicion, 0)
+            sonido.setNumber(NumberFormat.UInt16LE, posicion + 4, 1)
+        }
+    }
+}
+
 function detenerSonidosJuego(): void {
-    generacionSonido++
-    patronesJuegoActivo = 0
     generacionTemaIntro++
-    detenerMezclador()
+    while (finesPatrones.length > 0) finesPatrones.pop()
+    silenciarSonidos()
 }
 
 function escalonSonidoParaVolumen(volumen: number): number {
@@ -119,34 +172,48 @@ function frecuenciaAudible(frecuencia: number): number {
     return Math.clamp(700, 2200, frecuencia)
 }
 
-// Se ejecuta en un proceso de fondo (fiber) y no frena la animación (justo lo que hacía music.tonePlayable con
-// PlaybackMode.InBackground, sin enlazar las clases Playable).
+// Una sola nota de al menos 70 ms (onda seno como en music.playTone). Suena sola, el juego no espera.
 function tocarTonoJuego(frecuencia: number, duracion: number): void {
     if (VOLUMENES_ESCALON_SONIDO[escalonSonido] == 0) return
-    let tono = frecuenciaAudible(frecuencia)
-    let largo = Math.max(70, duracion)
-    control.runInParallel(function () { music.playTone(tono, largo) })
+    enviarSonidoAlMezclador(0, crearBufferPatronJuego([frecuencia], Math.max(70, duracion), 0))
 }
 
+// Unas notas una detrás de otra; la frecuencia 0 es un silencio. Como mucho limitePatronEfecto() patrones a la vez.
 function tocarPatronJuego(notas: number[], duracion: number, hueco: number): void {
-    if (VOLUMENES_ESCALON_SONIDO[escalonSonido] == 0 || patronesJuegoActivo >= limitePatronEfecto()) return
-    let generacion = generacionSonido
-    patronesJuegoActivo++
-    control.runInParallel(function () {
-        for (let i = 0; i < notas.length; i++) {
-            if (generacion != generacionSonido) return
-            if (notas[i] > 0) music.playTone(frecuenciaAudible(notas[i]), Math.max(70, duracion))
-            else pause(Math.max(70, duracion))
-            if (hueco > 0 && i < notas.length - 1) pause(hueco)
-        }
-        if (generacion == generacionSonido) patronesJuegoActivo = Math.max(0, patronesJuegoActivo - 1)
-    })
+    let ahora = control.millis()
+    for (let i = finesPatrones.length - 1; i >= 0; i--)
+        if (finesPatrones[i] <= ahora) finesPatrones.removeAt(i)
+    if (VOLUMENES_ESCALON_SONIDO[escalonSonido] == 0 || finesPatrones.length >= limitePatronEfecto()) return
+    let largo = Math.max(70, duracion)
+    finesPatrones.push(ahora + notas.length * (largo + hueco) - hueco)
+    enviarSonidoAlMezclador(0, crearBufferPatronJuego(notas, largo, hueco))
+}
+
+// Órdenes de un patrón para el mezclador: una por nota y, menos después de la última, una orden muda para el hueco. Una
+// orden tiene 12 bytes: onda, 0, frecuencia inicial, milisegundos, volumen al principio, volumen al
+// final, frecuencia final.
+function crearBufferPatronJuego(notas: number[], duracion: number, hueco: number): Buffer {
+    let salida = control.createBuffer(12 * (notas.length * 2 - 1))
+    let volumenNota = (255 * music.volume()) >> 6
+    for (let i = 0; i < notas.length * 2 - 1; i++) {
+        let posicion = i * 12
+        let nota = i % 2 == 0 ? notas[i >> 1] : 0
+        let frecuencia = frecuenciaAudible(nota)
+        let volumen = nota > 0 ? volumenNota : 0
+        salida.setNumber(NumberFormat.UInt8LE, posicion, nota > 0 ? 3 : 0)
+        salida.setNumber(NumberFormat.UInt16LE, posicion + 2, frecuencia)
+        salida.setNumber(NumberFormat.UInt16LE, posicion + 4, i % 2 == 0 ? duracion : Math.max(1, hueco))
+        salida.setNumber(NumberFormat.UInt16LE, posicion + 6, volumen)
+        salida.setNumber(NumberFormat.UInt16LE, posicion + 8, volumen)
+        salida.setNumber(NumberFormat.UInt16LE, posicion + 10, frecuencia)
+    }
+    return salida
 }
 
 function tocarBarridoJuego(onda: WaveShape, frecuenciaInicio: number, frecuenciaFin: number, duracion: number,
     efecto: SoundExpressionEffect): void {
     if (VOLUMENES_ESCALON_SONIDO[escalonSonido] == 0) return
-    music.playInstructions(0,
+    enviarSonidoAlMezclador(0,
         crearBufferBarridoJuego(onda, frecuenciaInicio, frecuenciaFin, duracion, efecto, music.volume()))
 }
 
@@ -219,7 +286,7 @@ function tocarTemaIntro(ritmo: number): void {
                 let hz = music.lookupFrequency(numeroNota)
                 let nota = control.createBuffer(13)
                 music.addNote(nota, 0, ms, 255, 255, 1, hz, volumen, hz)
-                music.playInstructions(posTiempo - ahora, nota.slice(0, 12))
+                enviarSonidoAlMezclador(posTiempo - ahora, nota.slice(0, 12))
             }
             posTiempo += ms
             let tiempoRestante = posTiempo - ahora

@@ -820,6 +820,10 @@ function vaciarMision(): void {
 }
 
 function ponerEscena(siguiente: NumeroEscena): void {
+    if (siguiente == NumeroEscena.Hangar && ayudarNaveVarada()) {
+        mostrarAviso(Textos.t(508), Textos.t(605), "", NumeroEscena.Hangar)
+        return
+    }
     escenaActiva = siguiente
     posicionMenu = 0
     inicioLista = 0

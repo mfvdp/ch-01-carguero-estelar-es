@@ -1032,6 +1032,21 @@ function darCombustibleEmergencia(): boolean {
     return false
 }
 
+// Salida de un callejón: ningún mundo al alcance, nada que vender y muy pocos créditos para combustible y motor.
+// Entonces la estación repara el motor y da combustible para un salto.
+function ayudarNaveVarada(): boolean {
+    for (let i = 0; i < CANTIDAD_MUNDOS; i++) if (puedeLlegarMundo(i)) return false
+    for (let i = 0; i < CANTIDAD_MERCANCIAS; i++) if (carga[i] > 0) return false
+    if (mercadoNegroDisponible())
+        for (let i = 0; i < CANTIDAD_RAREZAS; i++) if (cargaRara[i] > 0) return false
+    let motorRoto = costeSaltoMax() < 2
+    let precio = Math.max(0, 2 - combustible) * costeAstillero(0) + (motorRoto ? costeAstillero(1) : 0)
+    if (creditos >= precio) return false
+    if (motorRoto) danoModulo[ModuloNave.Motor] = 0
+    combustible = Math.max(combustible, 2)
+    return true
+}
+
 function resolverMisionAlAtracar(): number {
     if (claseMision == ClaseMision.Ninguna) return 0
     if (diaJuego > plazoMision) {
